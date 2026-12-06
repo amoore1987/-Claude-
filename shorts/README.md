@@ -71,8 +71,10 @@ the product URLs on jenjenivive.com.
 
 Renders each Short at 1080×1920, 30fps, H.264/AAC:
 
-- source fitted over a blurred, darkened copy of itself, so square and landscape
-  footage gets a backdrop instead of black bars
+- no blur anywhere. Vertical-ish clips are cut to fill the frame; square and
+  landscape clips are shown whole on a flat brand-colour backdrop, sitting below
+  the title band. (The old blurred backdrop smeared any text in the original
+  into big blurry shapes — that is gone.)
 - stills get a slow Ken Burns push
 - persistent title band in the brand palette, plus a `jenjenivive.com` tag
   placed above YouTube's own on-screen controls
@@ -86,6 +88,9 @@ Useful options:
 | `--max-seconds 55` | target length (default 55; YouTube's Shorts limit is 180) |
 | `--music bed.mp3` | lays a track under everything, ducked under original audio |
 | `--mute` | drops original audio |
+| `--fit fill` / `--fit pad` | force crop-to-fill or brand-colour backdrop (default `auto` picks per clip) |
+| `--trim-top 12` | cut 12% off the top of every clip — removes a title burned into the original |
+| `--trim-bottom 10` | same for captions along the bottom |
 | `--only my-beaver-hates-wood` | build a single product, e.g. to check the look |
 | `--force` | re-render files that already exist |
 
@@ -173,6 +178,10 @@ python3 shorts/jjshorts.py upload --dry-run
 | `out/` | everything generated (gitignored) |
 
 ## Troubleshooting
+
+**The original clip has its own title/caption on it** — rebuild that one with a
+trim: `build --only <handle> --force --trim-top 12` (raise the number until the
+text is gone; `--keep-work` is not needed, just watch the output).
 
 **`ffmpeg not found`** — install it, then reopen the terminal.
 

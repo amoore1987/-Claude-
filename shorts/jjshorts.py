@@ -102,6 +102,12 @@ def cmd_build(args: argparse.Namespace) -> int:
         print(exc, file=sys.stderr)
         return 1
 
+    if not (0 <= args.trim_top < 100 and 0 <= args.trim_bottom < 100
+            and args.trim_top + args.trim_bottom < 80):
+        print("--trim-top and --trim-bottom are percentages and must leave at least 20% "
+              "of the picture.", file=sys.stderr)
+        return 1
+
     if not MATCHES_CSV.exists():
         print(f"{MATCHES_CSV.relative_to(ROOT)} not found — run `match` first.", file=sys.stderr)
         return 1
@@ -191,7 +197,10 @@ def _render_one(
                                        seconds=min(per_clip, args.still_seconds))
         else:
             media.render_video_segment(clip.source, overlay, seg,
-                                       max_seconds=per_clip, mute=args.mute)
+                                       max_seconds=per_clip, mute=args.mute,
+                                       fit=args.fit, backdrop=accent,
+                                       trim_top=args.trim_top / 100,
+                                       trim_bottom=args.trim_bottom / 100)
         segments.append(seg)
 
     if not args.no_end_card:
@@ -418,6 +427,14 @@ def main(argv: list[str] | None = None) -> int:
                    help="length of the closing card (default: 2.5)")
     b.add_argument("--no-end-card", action="store_true", help="skip the closing card")
     b.add_argument("--mute", action="store_true", help="drop original audio")
+    b.add_argument("--fit", choices=("auto", "fill", "pad"), default="auto",
+                   help="fill: crop to fill the frame; pad: whole clip on a brand-colour "
+                        "backdrop; auto (default): fill unless the clip is square or wider")
+    b.add_argument("--trim-top", type=float, default=0.0, metavar="PCT",
+                   help="cut this %% off the top of every video clip, e.g. a title "
+                        "burned into the original")
+    b.add_argument("--trim-bottom", type=float, default=0.0, metavar="PCT",
+                   help="cut this %% off the bottom of every video clip")
     b.add_argument("--music", help="audio file to lay under every Short")
     b.add_argument("--only", nargs="+", metavar="HANDLE", help="build just these products")
     b.add_argument("--limit", type=int, help="build at most N")

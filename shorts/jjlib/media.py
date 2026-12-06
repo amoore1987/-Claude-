@@ -104,29 +104,71 @@ def _run(args: list[str]) -> None:
         raise RuntimeError(f"ffmpeg failed:\n{proc.stderr.strip()[-3000:]}")
 
 
-def _fit_filter(label_in: str, label_out: str) -> str:
-    """Fit the source inside the frame over a blurred, darkened copy of itself.
+# A source at least this tall for its width is cut to fill the frame. 9:16 is
+# 0.5625; at 0.70 a fill trims at most ~20% off the sides, which keeps the
+# subject. Anything wider is shown whole on a solid brand-colour backdrop.
+FILL_MAX_ASPECT = 0.70
 
-    Portrait footage fills the frame and the backdrop never shows; square and
-    landscape footage gets a backdrop instead of black bars.
+# In pad mode the clip starts no higher than this, so the persistent title band
+# and caption sit on the backdrop rather than over the footage.
+PAD_TOP_CLEAR = 520
+
+
+def fit_mode(p: Probe, requested: str, trim_top: float = 0, trim_bottom: float = 0) -> str:
+    if requested in ("fill", "pad"):
+        return requested
+    height = p.height * (1 - trim_top - trim_bottom)
+    if not p.width or height <= 0:
+        return "fill"
+    return "fill" if p.width / height <= FILL_MAX_ASPECT else "pad"
+
+
+def _trim_filter(trim_top: float, trim_bottom: float) -> str:
+    """Cut strips off the top and bottom of the source, e.g. titles or captions
+    already burned into the original. Values are fractions of the height."""
+    if not (trim_top or trim_bottom):
+        return ""
+    keep = 1 - trim_top - trim_bottom
+    # Even dimensions keep libx264 / yuv420p happy.
+    return f"crop=iw:trunc(ih*{keep:.4f}/2)*2:0:trunc(ih*{trim_top:.4f}/2)*2,"
+
+
+def _fit_filter(label_in: str, label_out: str, mode: str, backdrop: str,
+                trim: str = "") -> str:
+    """Get the source into a 1080x1920 frame with no blur anywhere.
+
+    fill: scale to cover the frame and crop the overflow from the centre.
+    pad:  scale to fit inside the frame, solid brand colour in the bars.
+
+    This used to put the source over a blown-up, gaussian-blurred copy of
+    itself. Any text burned into the original (titles, captions) came out as
+    huge smeared shapes above and below the clip, which looked broken. A clean
+    crop or a flat colour never does that.
     """
+    if mode == "fill":
+        return (
+            f"[{label_in}]{trim}scale={W}:{H}:force_original_aspect_ratio=increase,"
+            f"crop={W}:{H},setsar=1[{label_out}]"
+        )
+    colour = "0x" + backdrop.lstrip("#")
     return (
-        f"[{label_in}]split=2[bgsrc][fgsrc];"
-        f"[bgsrc]scale={W}:{H}:force_original_aspect_ratio=increase,"
-        f"crop={W}:{H},gblur=sigma=32,eq=brightness=-0.10:saturation=1.15[bg];"
-        f"[fgsrc]scale={W}:{H}:force_original_aspect_ratio=decrease[fg];"
-        f"[bg][fg]overlay=(W-w)/2:(H-h)/2[{label_out}]"
+        f"[{label_in}]{trim}scale={W}:{H}:force_original_aspect_ratio=decrease,"
+        f"pad={W}:{H}:(ow-iw)/2:max((oh-ih)/2\\,min({PAD_TOP_CLEAR}\\,oh-ih)):"
+        f"color={colour},setsar=1[{label_out}]"
     )
 
 
 def render_video_segment(
-    src: Path, overlay_png: Path, dest: Path, max_seconds: float, mute: bool
+    src: Path, overlay_png: Path, dest: Path, max_seconds: float, mute: bool,
+    fit: str = "auto", backdrop: str = "#4E217A",
+    trim_top: float = 0.0, trim_bottom: float = 0.0,
 ) -> None:
     p = probe(src)
     args = ["-i", str(src), "-i", str(overlay_png)]
     chain = [
         "[0:v]" + f"trim=0:{max_seconds},setpts=PTS-STARTPTS[t]",
-        _fit_filter("t", "base"),
+        _fit_filter("t", "base", fit_mode(p, fit, trim_top, trim_bottom), backdrop,
+                    _trim_filter(trim_top, trim_bottom)),
         f"[base][1:v]overlay=0:0:format=auto,format=yuv420p,fps={FPS}[v]",
     ]
     maps = ["-map", "[v]"]
