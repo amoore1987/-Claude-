@@ -375,6 +375,139 @@ def cmd_upload(args: argparse.Namespace) -> int:
     return 0
 
 
+# --- replace ----------------------------------------------------------------
+
+def cmd_replace(args: argparse.Namespace) -> int:
+    """Swap Shorts already on YouTube for freshly built ones.
+
+    YouTube cannot replace the file behind a video, so each one is re-uploaded
+    and the old copy deleted. The new upload goes first: if it fails or the
+    quota runs out, the old video is left in place rather than lost.
+
+    Still-scheduled videos keep their publish date. Videos that are already
+    public are left alone unless --include-live, because deleting them throws
+    away their views, likes and comments; with it, the new copy goes public
+    immediately.
+    """
+    yt = youtube
+
+    if not SCHEDULE_CSV.exists():
+        print(f"{SCHEDULE_CSV.relative_to(ROOT)} not found — nothing has been uploaded.",
+              file=sys.stderr)
+        return 1
+
+    rows = plan.read_schedule(SCHEDULE_CSV, ROOT)
+    todo = [r for r in rows
+            if r.get("status") == "uploaded" and r.get("video_id") and not r.get("replaced_id")]
+    if args.only:
+        todo = [r for r in todo if r["handle"] in set(args.only)]
+    if not todo:
+        print("Nothing to replace — every uploaded Short has already been swapped.")
+        return 0
+
+    # The rendered file is what goes back up, so it must exist (and should
+    # have been rebuilt with `build --force` since the original upload).
+    stale = [r for r in todo if not (ROOT / r["video"]).exists()]
+    if stale:
+        print("These have no rendered file — run `build --force` first:", file=sys.stderr)
+        for r in stale:
+            print(f"  {r['handle']}", file=sys.stderr)
+        return 1
+
+    now = dt.datetime.now(dt.timezone.utc)
+    service = yt.authenticate(
+        Path(args.client_secrets).expanduser(), Path(args.token).expanduser()
+    )
+    HttpError = yt.http_error()
+
+    plans = []
+    for r in todo:
+        state = yt.video_state(service, r["video_id"])
+        publish_at = dt.datetime.strptime(r["publish_at_utc"], "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=dt.timezone.utc)
+        if state is None:
+            kind = "missing"          # already deleted by hand: just upload
+        elif state.get("privacyStatus") == "public" or publish_at <= now + dt.timedelta(minutes=15):
+            kind = "live"
+        else:
+            kind = "scheduled"
+        plans.append((r, kind, publish_at))
+
+    skipped_live = [p for p in plans if p[1] == "live" and not args.include_live]
+    plans = [p for p in plans if not (p[1] == "live" and not args.include_live)]
+    limit = args.limit if args.limit is not None else yt.SAFE_DAILY_REPLACES
+    batch = plans[:limit]
+
+    print(f"{len(plans)} to replace, doing {len(batch)} now "
+          f"(~{len(batch) * yt.QUOTA_PER_REPLACE} quota units of {yt.DEFAULT_DAILY_QUOTA}/day).")
+    for r, kind, publish_at in batch:
+        when = ("goes public immediately" if kind == "live"
+                else f"keeps {r['publish_date']} {r['publish_time_local']}")
+        old = "already gone" if kind == "missing" else f"deletes https://youtu.be/{r['video_id']}"
+        print(f"  {r['title']}: {old}; new copy {when}")
+    if skipped_live:
+        print()
+        print(f"Leaving {len(skipped_live)} already-public Short(s) alone — replacing them "
+              "loses their views and comments. Add --include-live to replace them anyway:")
+        for r, _, _ in skipped_live:
+            print(f"  {r['title']}  https://youtu.be/{r['video_id']}")
+    if len(plans) > len(batch):
+        print(f"\nRun this again tomorrow for the remaining {len(plans) - len(batch)}.")
+    print()
+
+    if args.dry_run or not batch:
+        return 0
+    if not args.yes:
+        answer = input(f"Delete and re-upload these {len(batch)}? Deleting cannot be undone. "
+                       "Type yes: ")
+        if answer.strip().lower() != "yes":
+            print("Nothing changed.")
+            return 1
+
+    products = catalogue.by_handle()
+    done = 0
+    for r, kind, publish_at in batch:
+        product = products.get(r["handle"])
+        if product is None:
+            print(f"  ! {r['handle']}: not in the catalogue — skipping")
+            continue
+        thumb = ROOT / r["thumbnail"]
+        print(f"  {product.title}")
+        try:
+            new_id = yt.upload(
+                service, ROOT / r["video"],
+                title=r["youtube_title"],
+                description=catalogue.youtube_description(product),
+                tags=catalogue.youtube_tags(product),
+                publish_at=None if kind == "live" else publish_at,
+                thumbnail=thumb if thumb.exists() else None,
+            )
+        except HttpError as exc:
+            if yt.quota_error(exc):
+                print("  ! daily quota exhausted — stopping. Run again tomorrow.")
+                break
+            print(f"  ! upload failed, old video left in place: {exc}")
+            continue
+
+        # Record the new id before deleting, so a crash here never loses track.
+        old_id = r["video_id"]
+        plan.update_schedule_row(SCHEDULE_CSV, r["handle"], video_id=new_id,
+                                 watch_url=f"https://youtu.be/{new_id}", replaced_id=old_id)
+        print(f"    new  https://youtu.be/{new_id}")
+        if kind != "missing":
+            try:
+                yt.delete(service, old_id)
+                print(f"    deleted old {old_id}")
+            except HttpError as exc:
+                print(f"  ! could not delete old video {old_id} — delete it in YouTube Studio "
+                      f"so it does not publish twice ({exc.resp.status})")
+        done += 1
+
+    print()
+    print(f"Replaced {done}. {len(plans) - done} still to do.")
+    return 0
+
+
 # --- status -----------------------------------------------------------------
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -458,6 +591,19 @@ def main(argv: list[str] | None = None) -> int:
     u.add_argument("--token", default=str(ROOT / "shorts" / ".token.json"))
     u.add_argument("--dry-run", action="store_true", help="show what would be uploaded")
     u.set_defaults(func=cmd_upload)
+
+    r = sub.add_parser("replace",
+                       help="swap Shorts already on YouTube for rebuilt ones (delete + re-upload)")
+    r.add_argument("--only", nargs="+", metavar="HANDLE", help="replace just these products")
+    r.add_argument("--limit", type=int,
+                   help="replace at most N this run (default: what fits in a day's quota)")
+    r.add_argument("--include-live", action="store_true",
+                   help="also replace Shorts that are already public (loses views/comments)")
+    r.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
+    r.add_argument("--dry-run", action="store_true", help="show what would happen, change nothing")
+    r.add_argument("--client-secrets", default=str(ROOT / "shorts" / "client_secret.json"))
+    r.add_argument("--token", default=str(ROOT / "shorts" / ".token.json"))
+    r.set_defaults(func=cmd_replace)
 
     st = sub.add_parser("status", help="show pipeline progress")
     st.set_defaults(func=cmd_status)

@@ -81,11 +81,12 @@ def upload(
     title: str,
     description: str,
     tags: list[str],
-    publish_at: dt.datetime,
+    publish_at: dt.datetime | None,
     thumbnail: Path | None = None,
     made_for_kids: bool = False,
 ) -> str:
-    """Upload as private with a publishAt date. Returns the video id."""
+    """Upload as private with a publishAt date, or public straight away when
+    publish_at is None. Returns the video id."""
     _, _, _, _, HttpError, MediaFileUpload = _load_libs()
 
     body = {
@@ -95,13 +96,13 @@ def upload(
             "tags": tags,
             "categoryId": CATEGORY_ENTERTAINMENT,
         },
-        "status": {
-            # publishAt is only honoured while the video is private.
-            "privacyStatus": "private",
-            "publishAt": publish_at.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "selfDeclaredMadeForKids": made_for_kids,
-        },
+        "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": made_for_kids},
     }
+    if publish_at is not None:
+        # publishAt is only honoured while the video is private.
+        body["status"]["privacyStatus"] = "private"
+        body["status"]["publishAt"] = publish_at.astimezone(dt.timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%SZ")
 
     media = MediaFileUpload(str(video), chunksize=8 * 1024 * 1024, resumable=True,
                             mimetype="video/mp4")
@@ -130,6 +131,23 @@ def upload(
             print(f"    note: thumbnail rejected ({exc.resp.status}) — "
                   "channel may not be verified for custom thumbnails")
     return video_id
+
+
+# videos.list = 1 unit, videos.delete = 50.
+QUOTA_PER_LOOKUP = 1
+QUOTA_PER_DELETE = 50
+QUOTA_PER_REPLACE = QUOTA_PER_UPLOAD + QUOTA_PER_THUMBNAIL + QUOTA_PER_DELETE + QUOTA_PER_LOOKUP
+SAFE_DAILY_REPLACES = DEFAULT_DAILY_QUOTA // QUOTA_PER_REPLACE
+
+
+def video_state(youtube, video_id: str) -> dict | None:
+    """privacyStatus / publishAt for a video on the channel, or None if it is gone."""
+    items = youtube.videos().list(part="status", id=video_id).execute().get("items", [])
+    return items[0]["status"] if items else None
+
+
+def delete(youtube, video_id: str) -> None:
+    youtube.videos().delete(id=video_id).execute()
 
 
 def quota_error(exc) -> bool:

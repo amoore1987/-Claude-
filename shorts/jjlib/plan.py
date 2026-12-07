@@ -18,7 +18,7 @@ MATCHES_FIELDS = [
 ]
 SCHEDULE_FIELDS = [
     "order", "publish_date", "publish_time_local", "publish_at_utc", "handle",
-    "title", "youtube_title", "video", "thumbnail", "status", "video_id", "watch_url",
+    "title", "youtube_title", "video", "thumbnail", "status", "video_id", "watch_url", "replaced_id",
 ]
 
 # Filenames a camera roll produces carry no meaning; don't pretend otherwise.

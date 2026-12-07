@@ -177,6 +177,28 @@ python3 shorts/jjshorts.py upload --dry-run
 | `fonts/` | brand fonts as static TTFs for ffmpeg and Pillow |
 | `out/` | everything generated (gitignored) |
 
+## Replacing Shorts that are already on YouTube
+
+YouTube cannot swap the file behind a video, so a fixed Short has to be
+re-uploaded and the old one deleted. `replace` does both:
+
+```bash
+python3 shorts/jjshorts.py build --force            # re-render with the current look
+python3 shorts/jjshorts.py replace --dry-run        # see exactly what it will do
+python3 shorts/jjshorts.py replace                  # asks you to type "yes" first
+```
+
+- The new copy is uploaded **before** the old one is deleted, so a failure or a
+  quota stop never leaves a gap.
+- Still-scheduled Shorts keep their original publish date and time.
+- Shorts that are **already public are skipped**: deleting them throws away
+  their views, likes and comments. Add `--include-live` to replace them anyway;
+  the new copy goes public straight away.
+- Each swap costs ~1,700 quota units, so it does five a day. Run it again
+  tomorrow for the rest. Already-swapped rows are marked in `schedule.csv`
+  (`replaced_id`) and never redone.
+- Anything posted by hand (the handles in `published.txt`) is not touched.
+
 ## Troubleshooting
 
 **The original clip has its own title/caption on it** — rebuild that one with a
