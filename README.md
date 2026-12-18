@@ -21,6 +21,12 @@ catalogue (154 products, 114 books).
 
 ## Run it
 
+Check the machine has what it needs first (read-only, installs nothing):
+
+```bash
+bash scripts/check-setup.sh
+```
+
 Any static server works:
 
 ```bash
